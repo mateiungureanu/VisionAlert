@@ -17,6 +17,14 @@ async function request(path, { method = 'GET', body, token } = {}) {
 export const registerUser = (body) => request('/auth/register/', { method: 'POST', body });
 export const loginUser = (body) => request('/auth/login/', { method: 'POST', body });
 export const getMe = (token) => request('/auth/me/', { token });
+export const snoozeNotifications = (durationMinutes, token) =>
+  request('/auth/me/notifications/', {
+    method: 'PATCH',
+    body: { duration_minutes: durationMinutes },
+    token,
+  });
+export const resumeNotifications = (token) =>
+  request('/auth/me/notifications/', { method: 'DELETE', token });
 export const deleteAccount = (token) => request('/auth/me/delete/', { method: 'DELETE', token });
 export const getBrands = (token) => request('/brands/', { token });
 export const getBrandSubscriptions = (token) => request('/subscriptions/', { token });
@@ -39,6 +47,15 @@ export const getFavoriteOfferBrands = (token, filters = {}) => request(`/favorit
 export const getFavoriteOfferDiscountBands = (token, filters = {}) => request(`/favorite-offers/discounts/?${favoriteOfferParams({ ...filters, page: 0 })}`, { token });
 export const saveBrandSubscription = (body, token) => request('/subscriptions/', { method: 'POST', body, token });
 export const deleteBrandSubscription = (brandId, token) => request(`/subscriptions/${brandId}/`, { method: 'DELETE', token });
+export const getKeywordAlerts = (token) => request('/keyword-alerts/', { token });
+export const createKeywordAlert = (body, token) => request('/keyword-alerts/', { method: 'POST', body, token });
+export const deleteKeywordAlert = (alertId, token) => request(`/keyword-alerts/${alertId}/`, { method: 'DELETE', token });
+export const getKeywordAlertOffers = (token, alertId = null) =>
+  request(`/keyword-alerts/offers/${alertId ? `?alert_id=${alertId}` : ''}`, { token });
+export const reportOffer = (offerId, body, token) =>
+  request(`/offers/${offerId}/report/`, { method: 'POST', body, token });
+export const unreportOffer = (offerId, token) =>
+  request(`/offers/${offerId}/report/`, { method: 'DELETE', token });
 
 export function formatErrors(err) {
   const d = err?.data;

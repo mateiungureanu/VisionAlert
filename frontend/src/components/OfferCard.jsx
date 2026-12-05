@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useAuth } from '../AuthContext';
-import { addFavoriteOffer, removeFavoriteOffer } from '../api';
+import { addFavoriteOffer, removeFavoriteOffer, reportOffer, unreportOffer } from '../api';
+
+const REPORT_REASONS = [
+  { value: 'irrelevant', label: 'Irelevantă pentru mine' },
+  { value: 'false_offer', label: 'Ofertă falsă / inexistentă' },
+  { value: 'expired', label: 'Expirată sau stoc epuizat' },
+  { value: 'wrong_category', label: 'Categorie greșită' },
+];
 
 function formatDate(value) {
   return new Intl.DateTimeFormat('ro-RO', { dateStyle: 'medium' }).format(new Date(value));
@@ -180,7 +187,7 @@ function OfferDetails({ offer, headingId, actions }) {
   );
 }
 
-function OfferDialog({ offer, onClose, actions }) {
+function OfferDialog({ offer, onClose, actions, reportControls }) {
   const dialogRef = useRef(null);
   const headingId = `offer-dialog-title-${offer.id}`;
 
@@ -219,6 +226,7 @@ function OfferDialog({ offer, onClose, actions }) {
               </a>
             ))}
             <ShareOffer offer={offer} />
+            {reportControls}
           </span>
         </div>
       </div>
@@ -233,6 +241,10 @@ export default function OfferCard({ offer, onFavoriteChange }) {
   const [favoriteOverride, setFavoriteOverride] = useState(null);
   const [favoriteBusy, setFavoriteBusy] = useState(false);
   const [favoriteError, setFavoriteError] = useState('');
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportReason, setReportReason] = useState('irrelevant');
+  const [reportBusy, setReportBusy] = useState(false);
+  const [reported, setReported] = useState(false);
   const isFavorite = favoriteOverride ?? offer.is_favorite ?? false;
 
   async function toggleFavorite(event) {
@@ -253,6 +265,34 @@ export default function OfferCard({ offer, onFavoriteChange }) {
     }
   }
 
+  async function handleSubmitReport(event) {
+    event.stopPropagation();
+    if (reportBusy) return;
+    setReportBusy(true);
+    try {
+      await reportOffer(offer.id, { reason: reportReason }, token);
+      setReported(true);
+      setReportOpen(false);
+      setOpen(false);
+    } catch {
+      setFavoriteError('Nu am putut trimite raportul. Încearcă din nou.');
+    } finally {
+      setReportBusy(false);
+    }
+  }
+
+  async function handleUndoReport(event) {
+    event.stopPropagation();
+    if (reportBusy) return;
+    setReportBusy(true);
+    try {
+      await unreportOffer(offer.id, token);
+      setReported(false);
+    } finally {
+      setReportBusy(false);
+    }
+  }
+
   const favoriteControls = (
     <>
       <FavoriteButton
@@ -265,12 +305,71 @@ export default function OfferCard({ offer, onFavoriteChange }) {
     </>
   );
 
+  const reportControls = (
+    <span className="offer-report-wrap" onClick={(event) => event.stopPropagation()}>
+      <button
+        type="button"
+        className="offer-share-button offer-report-trigger"
+        onClick={() => setReportOpen((current) => !current)}
+        aria-expanded={reportOpen}
+        aria-label={`Raportează oferta ${offer.title}`}
+      >
+        Raportează
+      </button>
+      {reportOpen && (
+        <span className="offer-report-popover">
+          <select
+            className="offer-report-select"
+            aria-label="Motivul raportării"
+            value={reportReason}
+            onChange={(event) => setReportReason(event.target.value)}
+          >
+            {REPORT_REASONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="offer-report-confirm"
+            disabled={reportBusy}
+            onClick={handleSubmitReport}
+          >
+            Trimite
+          </button>
+        </span>
+      )}
+    </span>
+  );
+
   function handleKeyDown(event) {
     if (event.target !== event.currentTarget) return;
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       setOpen(true);
     }
+  }
+
+  if (reported) {
+    return (
+      <article className="offer-card offer-card-reported" aria-label={`Oferta ${offer.title} a fost raportată`}>
+        <div className="offer-reported-box">
+          <strong>Ofertă raportată</strong>
+          <p>
+            Mulțumim pentru feedback! Vom folosi această informație pentru a filtra alertele similare în viitor.
+          </p>
+          <button
+            type="button"
+            className="offer-share-button"
+            disabled={reportBusy}
+            onClick={handleUndoReport}
+          >
+            Anulează raportarea
+          </button>
+        </div>
+      </article>
+    );
   }
 
   return (
@@ -322,10 +421,18 @@ export default function OfferCard({ offer, onFavoriteChange }) {
               </a>
             ))}
             <ShareOffer offer={offer} />
+            {reportControls}
           </span>
         </div>
       </article>
-      {open && <OfferDialog offer={offer} onClose={() => setOpen(false)} actions={favoriteControls} />}
+      {open && (
+        <OfferDialog
+          offer={offer}
+          onClose={() => setOpen(false)}
+          actions={favoriteControls}
+          reportControls={reportControls}
+        />
+      )}
     </>
   );
 }

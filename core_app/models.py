@@ -23,6 +23,7 @@ class User(AbstractUser):
         null=True,
         validators=[RegexValidator(r'^\+?[0-9]{9,15}$', 'Număr de telefon invalid.')],
     )
+    notifications_paused_until = models.DateTimeField(blank=True, null=True)
 
 
 
@@ -243,6 +244,51 @@ class FavoriteOffer(models.Model):
 
     def __str__(self):
         return f"{self.user} - {self.offer}"
+
+
+class KeywordAlert(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='keyword_alerts')
+    brand = models.ForeignKey(
+        Brand,
+        on_delete=models.CASCADE,
+        blank=True,
+        null=True,
+        related_name='keyword_alerts',
+    )
+    keyword = models.CharField(max_length=100)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['keyword', 'id']
+
+    def __str__(self):
+        return f"{self.user} - {self.keyword}"
+
+
+class OfferReport(models.Model):
+    class Reason(models.TextChoices):
+        IRRELEVANT = "irrelevant", "Irelevantă pentru mine"
+        FALSE_OFFER = "false_offer", "Ofertă falsă / inexistentă"
+        EXPIRED = "expired", "Expirată sau stoc epuizat"
+        WRONG_CATEGORY = "wrong_category", "Categorie greșită"
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='offer_reports')
+    offer = models.ForeignKey(Offer, on_delete=models.CASCADE, related_name='reports')
+    reason = models.CharField(
+        max_length=25,
+        choices=Reason.choices,
+        default=Reason.IRRELEVANT,
+    )
+    comment = models.CharField(max_length=300, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['user', 'offer'], name='unique_user_offer_report'),
+        ]
+
+    def __str__(self):
+        return f"{self.user} - {self.offer} ({self.reason})"
 
 
 class OfferSource(models.Model):

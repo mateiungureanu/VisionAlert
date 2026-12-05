@@ -14,10 +14,14 @@ from django.utils import timezone
 from core_app.models import Brand, Category, Offer, OfferSource
 from core_app.scraping.contracts import ScrapedOffer
 from core_app.scraping.notifications import OfferChange, send_offer_summaries
+from core_app.scraping.scrapers.altex import scrape_altex_offers
 from core_app.scraping.scrapers.cinemacity import scrape_cinemacity_offers
 from core_app.scraping.scrapers.farmacia_tei import scrape_farmacia_tei_offers
 from core_app.scraping.scrapers.intersport import scrape_intersport_offers
+from core_app.scraping.scrapers.kaufland import scrape_kaufland_offers
 from core_app.scraping.scrapers.kfc import scrape_kfc_offers
+from core_app.scraping.scrapers.sinsay import scrape_sinsay_offers
+from core_app.scraping.scrapers.steam import scrape_steam_offers
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +44,13 @@ _SCRAPERS = (
     ("Intersport", "intersport.ro"),
 )
 
+_ADDITIONAL_SCRAPERS = (
+    ("Steam", "steampowered.com"),
+    ("Kaufland", "kaufland.ro"),
+    ("Altex", "altex.ro"),
+    ("Sinsay", "sinsay.com"),
+)
+
 
 def run_pipeline(*, email_backend: str | None = None) -> PipelineSummary:
     started_at = perf_counter()
@@ -50,11 +61,21 @@ def run_pipeline(*, email_backend: str | None = None) -> PipelineSummary:
         "farmacia tei": scrape_farmacia_tei_offers,
         "kfc": scrape_kfc_offers,
         "intersport": scrape_intersport_offers,
+        "steam": scrape_steam_offers,
+        "kaufland": scrape_kaufland_offers,
+        "altex": scrape_altex_offers,
+        "sinsay": scrape_sinsay_offers,
     }
     skipped_brands: list[str] = []
     scraped_by_brand: list[tuple[Brand, list[ScrapedOffer], str]] = []
 
-    for brand_name, domain in _SCRAPERS:
+    active_scraper_specs = list(_SCRAPERS) + [
+        (brand_name, domain)
+        for brand_name, domain in _ADDITIONAL_SCRAPERS
+        if brand_name.casefold() in brands
+    ]
+
+    for brand_name, domain in active_scraper_specs:
         brand = brands.get(brand_name.casefold())
         if brand is None:
             raise ValueError(f"Required brand is not registered: {brand_name}")
@@ -173,11 +194,12 @@ def run_pipeline(*, email_backend: str | None = None) -> PipelineSummary:
 
 
 def _load_brands() -> dict[str, Brand]:
+    all_specs = _SCRAPERS + _ADDITIONAL_SCRAPERS
+    known_names = {brand_name.casefold() for brand_name, _ in all_specs}
     return {
         brand.name.casefold(): brand
         for brand in Brand.objects.all()
-        if brand.name.casefold()
-        in {brand_name.casefold() for brand_name, _ in _SCRAPERS}
+        if brand.name.casefold() in known_names
     }
 
 

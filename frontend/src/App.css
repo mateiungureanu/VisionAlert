@@ -402,3 +402,24 @@ input[type='checkbox'] { accent-color: var(--ui-primary); }
 .offer-card-top { min-height: 2.1rem; }
 .offer-expired { padding: .2rem .55rem; border-radius: 999px; background: rgba(198, 40, 40, .12); color: var(--ui-error); font-size: .75rem; font-weight: 700; }
 .offer-favorite-error { flex-basis: 100%; color: var(--ui-error); font-size: .78rem; }
+.snooze-panel { margin-bottom: 1.5rem; }
+.snooze-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1rem; }
+.snooze-header h2 { margin-bottom: .35rem; }
+.snooze-description { margin: 0; color: var(--ui-muted); font-size: .92rem; }
+.snooze-badge { padding: .2rem .65rem; border-radius: 999px; font-size: .78rem; font-weight: 700; }
+.snooze-badge.active { background: var(--ui-success-bg); color: var(--ui-success); }
+.snooze-badge.paused { background: rgba(245, 166, 35, .18); color: #d97706; }
+.snooze-chip { font: inherit; }
+.keyword-panel { margin-top: 1.5rem; }
+.keyword-form { display: grid; grid-template-columns: 1fr minmax(180px, 240px) auto; gap: .75rem; margin: 1.25rem 0; }
+.keyword-matches { margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid var(--ui-border); }
+.keyword-matches-title { margin: 0 0 1rem; font-size: 1.05rem; }
+@media (max-width: 720px) { .keyword-form { grid-template-columns: 1fr; } }
+.offer-report-wrap { display: inline-flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
+.offer-report-popover { display: inline-flex; align-items: center; gap: .35rem; }
+.offer-report-select { padding: .28rem .5rem; border: 1px solid var(--ui-border-strong); border-radius: 8px; font: inherit; font-size: .76rem; }
+.offer-report-confirm { padding: .3rem .65rem; border: 0; border-radius: 999px; background: var(--ui-error); color: #fff; font: inherit; font-size: .75rem; font-weight: 600; cursor: pointer; }
+.offer-card-reported { justify-content: center; cursor: default; }
+.offer-reported-box { display: flex; flex-direction: column; align-items: center; gap: .75rem; text-align: center; color: var(--ui-muted); }
+.offer-reported-box strong { color: var(--ui-text); font-size: 1.05rem; }
+.offer-reported-box p { margin: 0; font-size: .9rem; }

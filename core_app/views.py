@@ -1,16 +1,24 @@
+from datetime import timedelta
 from django.shortcuts import render
 
 # Create your views here.
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q, Subquery
+from django.db.models import Count, Exists, OuterRef, Q, Subquery
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import generics, permissions, status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from .serializers import BrandSubscriptionFavoriteSerializer, LoginSerializer, RegisterSerializer, UserSerializer, BrandSerializer, CategoryOptionSerializer, BrandSubscriptionSerializer, BrandSubscriptionWriteSerializer, OfferSerializer
-from .models import Brand, BrandSubscription, FavoriteOffer, Offer
+from .scraping.context_analysis import (
+    FALSE_OFFER_REPORT_THRESHOLD,
+    build_user_feedback_profile,
+    is_offer_filtered_by_feedback,
+    is_promotional_context,
+    keyword_matches_offer,
+)
+from .serializers import BrandSubscriptionFavoriteSerializer, KeywordAlertSerializer, LoginSerializer, NotificationSnoozeSerializer, OfferReportSerializer, RegisterSerializer, UserSerializer, BrandSerializer, CategoryOptionSerializer, BrandSubscriptionSerializer, BrandSubscriptionWriteSerializer, OfferSerializer
+from .models import Brand, BrandSubscription, FavoriteOffer, KeywordAlert, Offer, OfferReport
 
 
 class RegisterView(generics.CreateAPIView):
@@ -34,6 +42,35 @@ class MeView(generics.RetrieveAPIView):
 
     def get_object(self):
         return self.request.user
+
+
+class NotificationSnoozeView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def patch(self, request):
+        serializer = NotificationSnoozeSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        if 'duration_minutes' in data:
+            minutes = data['duration_minutes']
+            paused_until = (
+                timezone.now() + timedelta(minutes=minutes)
+                if minutes is not None
+                else None
+            )
+        else:
+            paused_until = data.get('paused_until')
+
+        user = request.user
+        user.notifications_paused_until = paused_until
+        user.save(update_fields=['notifications_paused_until'])
+        return Response(UserSerializer(user).data)
+
+    def delete(self, request):
+        user = request.user
+        user.notifications_paused_until = None
+        user.save(update_fields=['notifications_paused_until'])
+        return Response(UserSerializer(user).data)
 
 
 class DeleteAccountView(generics.GenericAPIView):
@@ -126,6 +163,186 @@ class BrandSubscriptionFavoriteView(APIView):
         return Response(BrandSubscriptionSerializer(subscription).data)
 
 
+def globally_flagged_offer_ids():
+    return set(
+        OfferReport.objects.filter(
+            reason__in=[
+                OfferReport.Reason.FALSE_OFFER,
+                OfferReport.Reason.EXPIRED,
+            ]
+        )
+        .values('offer_id')
+        .annotate(report_count=Count('id'))
+        .filter(report_count__gte=FALSE_OFFER_REPORT_THRESHOLD)
+        .values_list('offer_id', flat=True)
+    )
+
+
+def user_feedback_filter_ids(user, queryset):
+    reports = list(
+        OfferReport.objects.filter(user=user).select_related('offer')
+    )
+    flagged_ids = globally_flagged_offer_ids()
+    if not reports and not flagged_ids:
+        return []
+    reported_ids, learned_signatures = build_user_feedback_profile(reports)
+    return [
+        offer.id
+        for offer in queryset
+        if is_offer_filtered_by_feedback(
+            offer,
+            reported_ids,
+            learned_signatures,
+            flagged_ids,
+        )
+    ]
+
+
+def active_offers_queryset(user=None):
+    queryset = (
+        Offer.objects.filter(brand__fl_disabled=False)
+        .filter(Q(valid_until__isnull=True) | Q(valid_until__gte=timezone.now()))
+        .select_related('brand')
+        .prefetch_related('categories', 'sources')
+        .order_by('-created_at', '-id')
+    )
+    if user is not None:
+        excluded_ids = user_feedback_filter_ids(user, queryset)
+        if excluded_ids:
+            queryset = queryset.exclude(id__in=excluded_ids)
+    return queryset
+
+
+def offer_matches_alert(offer, alert):
+    if alert.brand_id is not None and offer.brand_id != alert.brand_id:
+        return False
+    return keyword_matches_offer(
+        keyword=alert.keyword,
+        title=offer.title,
+        description=offer.description,
+        terms=offer.terms,
+        products=offer.products,
+        price=offer.price,
+        previous_price=offer.previous_price,
+        discount_percentage=offer.discount_percentage,
+    )
+
+
+class KeywordAlertListCreateView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        alerts = list(
+            KeywordAlert.objects.filter(user=request.user).select_related('brand')
+        )
+        active_offers = list(active_offers_queryset(request.user))
+        keyword_counts = {
+            alert.id: sum(1 for offer in active_offers if offer_matches_alert(offer, alert))
+            for alert in alerts
+        }
+        serializer = KeywordAlertSerializer(
+            alerts,
+            many=True,
+            context={'request': request, 'keyword_counts': keyword_counts},
+        )
+        return Response(serializer.data)
+
+    def post(self, request):
+        serializer = KeywordAlertSerializer(
+            data=request.data,
+            context={'request': request},
+        )
+        serializer.is_valid(raise_exception=True)
+        alert = serializer.save()
+        active_offers = list(active_offers_queryset(request.user))
+        match_count = sum(1 for offer in active_offers if offer_matches_alert(offer, alert))
+        output = KeywordAlertSerializer(
+            alert,
+            context={'request': request, 'keyword_counts': {alert.id: match_count}},
+        )
+        return Response(output.data, status=status.HTTP_201_CREATED)
+
+
+class KeywordAlertDeleteView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def delete(self, request, alert_id):
+        alert = get_object_or_404(KeywordAlert, pk=alert_id, user=request.user)
+        alert.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class KeywordAlertOffersView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        alerts = list(
+            KeywordAlert.objects.filter(user=request.user).select_related('brand')
+        )
+        alert_id = request.query_params.get('alert_id', '').strip()
+        if alert_id:
+            if not alert_id.isdigit():
+                return Response([])
+            alerts = [alert for alert in alerts if alert.id == int(alert_id)]
+
+        if not alerts:
+            return Response([])
+
+        matching_offers = [
+            offer
+            for offer in active_offers_queryset(request.user)
+            if any(offer_matches_alert(offer, alert) for alert in alerts)
+        ]
+        favorite_offer_ids = set(
+            FavoriteOffer.objects.filter(user=request.user).values_list('offer_id', flat=True)
+        )
+        serializer = OfferSerializer(
+            matching_offers,
+            many=True,
+            context={'request': request, 'favorite_offer_ids': favorite_offer_ids},
+        )
+        return Response(serializer.data)
+
+
+class OfferReportView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, offer_id):
+        offer = get_object_or_404(Offer, pk=offer_id)
+        serializer = OfferReportSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        report, _ = OfferReport.objects.update_or_create(
+            user=request.user,
+            offer=offer,
+            defaults={
+                'reason': serializer.validated_data.get(
+                    'reason', OfferReport.Reason.IRRELEVANT
+                ),
+                'comment': serializer.validated_data.get('comment', ''),
+            },
+        )
+        return Response(
+            OfferReportSerializer(report).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+    def delete(self, request, offer_id):
+        OfferReport.objects.filter(user=request.user, offer_id=offer_id).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class OfferReportListView(generics.ListAPIView):
+    serializer_class = OfferReportSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        return (
+            OfferReport.objects.filter(user=self.request.user)
+            .select_related('offer', 'offer__brand')
+            .order_by('-created_at', '-id')
+        )
+
+
 def matched_offers(user, favorites_only=False):
     subscriptions = (
         BrandSubscription.objects.filter(user=user, brand__fl_disabled=False)
@@ -149,7 +366,7 @@ def matched_offers(user, favorites_only=False):
             )
         subscription_filters |= subscription_filter
 
-    return (
+    queryset = (
         Offer.objects.filter(subscription_filters)
         .filter(Q(valid_until__isnull=True) | Q(valid_until__gte=timezone.now()))
         .distinct()
@@ -157,6 +374,21 @@ def matched_offers(user, favorites_only=False):
         .prefetch_related('categories', 'sources')
         .order_by('-created_at', '-id')
     )
+    excluded_ids = set(user_feedback_filter_ids(user, queryset))
+    for offer in queryset:
+        if offer.id not in excluded_ids and not is_promotional_context(
+            title=offer.title,
+            description=offer.description,
+            terms=offer.terms,
+            products=offer.products,
+            price=offer.price,
+            previous_price=offer.previous_price,
+            discount_percentage=offer.discount_percentage,
+        ):
+            excluded_ids.add(offer.id)
+    if excluded_ids:
+        queryset = queryset.exclude(id__in=excluded_ids)
+    return queryset
 
 
 class FavoriteStateMixin:
