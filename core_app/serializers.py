@@ -1,9 +1,10 @@
 import re
 from django.contrib.auth import authenticate
+from django.utils import timezone
 from rest_framework_simplejwt.exceptions import AuthenticationFailed
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from rest_framework import serializers
-from .models import User, Brand, Category, BrandSubscription, Offer, OfferSource
+from .models import User, Brand, Category, BrandSubscription, KeywordAlert, Offer, OfferReport, OfferSource
 
 
 class RegisterSerializer(serializers.ModelSerializer):
@@ -45,7 +46,40 @@ class RegisterSerializer(serializers.ModelSerializer):
 class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
-        fields = ['id', 'first_name', 'last_name', 'username', 'email', 'phone', 'date_joined']
+        fields = [
+            'id',
+            'first_name',
+            'last_name',
+            'username',
+            'email',
+            'phone',
+            'date_joined',
+            'notifications_paused_until',
+        ]
+
+
+class NotificationSnoozeSerializer(serializers.Serializer):
+    duration_minutes = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        min_value=1,
+        max_value=43200,
+    )
+    paused_until = serializers.DateTimeField(
+        required=False,
+        allow_null=True,
+    )
+
+    def validate(self, attrs):
+        if 'duration_minutes' not in attrs and 'paused_until' not in attrs:
+            raise serializers.ValidationError(
+                'Specifică durata sau data până la care vrei să pui notificările pe pauză.'
+            )
+        if attrs.get('paused_until') is not None and attrs['paused_until'] <= timezone.now():
+            raise serializers.ValidationError(
+                {'paused_until': 'Data trebuie să fie în viitor.'}
+            )
+        return attrs
 
 
 class LoginSerializer(serializers.Serializer):
@@ -132,6 +166,80 @@ class BrandSubscriptionWriteSerializer(serializers.Serializer):
         )
         subscription.categories.set(categories)
         return subscription
+
+
+class KeywordAlertSerializer(serializers.ModelSerializer):
+    brand_name = serializers.CharField(source='brand.name', read_only=True, default=None)
+    brand_id = serializers.PrimaryKeyRelatedField(
+        source='brand',
+        queryset=Brand.objects.filter(fl_disabled=False),
+        required=False,
+        allow_null=True,
+    )
+    matching_offers_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = KeywordAlert
+        fields = [
+            'id',
+            'keyword',
+            'brand_id',
+            'brand_name',
+            'matching_offers_count',
+            'created_at',
+        ]
+
+    def get_matching_offers_count(self, alert):
+        counts = self.context.get('keyword_counts', {})
+        return counts.get(alert.id, 0)
+
+    def validate_keyword(self, value):
+        cleaned = re.sub(r'\s+', ' ', value or '').strip()
+        if len(cleaned) < 2:
+            raise serializers.ValidationError(
+                'Cuvântul cheie trebuie să aibă cel puțin 2 caractere.'
+            )
+        return cleaned
+
+    def validate(self, attrs):
+        user = self.context['request'].user
+        keyword = attrs['keyword']
+        brand = attrs.get('brand')
+        existing = KeywordAlert.objects.filter(
+            user=user,
+            brand=brand,
+            keyword__iexact=keyword,
+        )
+        if existing.exists():
+            raise serializers.ValidationError(
+                {'keyword': 'Ai deja o alertă activă pentru acest cuvânt cheie.'}
+            )
+        return attrs
+
+    def create(self, validated_data):
+        return KeywordAlert.objects.create(
+            user=self.context['request'].user,
+            keyword=validated_data['keyword'],
+            brand=validated_data.get('brand'),
+        )
+
+
+class OfferReportSerializer(serializers.ModelSerializer):
+    offer_id = serializers.IntegerField(read_only=True)
+    offer_title = serializers.CharField(source='offer.title', read_only=True)
+    brand_name = serializers.CharField(source='offer.brand.name', read_only=True)
+
+    class Meta:
+        model = OfferReport
+        fields = [
+            'id',
+            'offer_id',
+            'offer_title',
+            'brand_name',
+            'reason',
+            'comment',
+            'created_at',
+        ]
 
 
 class OfferSerializer(serializers.ModelSerializer):

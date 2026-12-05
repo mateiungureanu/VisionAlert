@@ -7,8 +7,17 @@ from typing import Literal
 
 from django.conf import settings
 from django.core.mail import get_connection, send_mail
+from django.db.models import Count, Q
+from django.utils import timezone
 
-from core_app.models import BrandSubscription
+from core_app.models import BrandSubscription, KeywordAlert, Offer, OfferReport
+from core_app.scraping.context_analysis import (
+    FALSE_OFFER_REPORT_THRESHOLD,
+    build_user_feedback_profile,
+    is_offer_filtered_by_feedback,
+    is_promotional_context,
+    keyword_matches_offer,
+)
 
 logger = logging.getLogger("core_app.scraping.pipeline")
 
@@ -37,6 +46,13 @@ class _BrandSummary:
     categories: dict[int | None, _CategorySummary] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class _KeywordMatch:
+    keyword: str
+    brand_name: str
+    offer_title: str
+
+
 def send_offer_summaries(
     changes: list[OfferChange],
     email_backend: str | None = None,
@@ -47,39 +63,125 @@ def send_offer_summaries(
         )
         return 0
 
-    connection = get_connection(backend=email_backend)
-    subscriptions = (
-        BrandSubscription.objects.filter(
-            user__is_active=True,
-            user__fl_deleted=False,
-            brand__fl_disabled=False,
+    offers_by_id = {
+        offer.pk: offer
+        for offer in Offer.objects.filter(
+            pk__in=[change.offer_id for change in changes]
         )
-        .select_related("user", "brand")
-        .order_by("user_id", "brand_id")
+    }
+    flagged_offer_ids = set(
+        OfferReport.objects.filter(
+            reason__in=[
+                OfferReport.Reason.FALSE_OFFER,
+                OfferReport.Reason.EXPIRED,
+            ]
+        )
+        .values("offer_id")
+        .annotate(report_count=Count("id"))
+        .filter(report_count__gte=FALSE_OFFER_REPORT_THRESHOLD)
+        .values_list("offer_id", flat=True)
     )
-    subscriptions_by_user: dict[int, list[BrandSubscription]] = defaultdict(list)
-    for subscription in subscriptions:
-        subscriptions_by_user[subscription.user_id].append(subscription)
-
-    if not subscriptions_by_user:
+    promotional_changes = [
+        change
+        for change in changes
+        if change.offer_id not in flagged_offer_ids
+        and (
+            (offer := offers_by_id.get(change.offer_id)) is None
+            or is_promotional_context(
+                title=offer.title,
+                description=offer.description,
+                terms=offer.terms,
+                products=offer.products,
+                price=offer.price,
+                previous_price=offer.previous_price,
+                discount_percentage=offer.discount_percentage,
+            )
+        )
+    ]
+    if not promotional_changes:
         logger.info(
-            "Detected %d new or improved offers, but no active user subscriptions "
-            "were found; no summary emails to send",
-            len(changes),
+            "No promotional new or improved offers detected; no summary emails to send"
         )
         return 0
 
+    connection = get_connection(backend=email_backend)
+    now = timezone.now()
+    active_user_filter = Q(
+        user__is_active=True,
+        user__fl_deleted=False,
+    ) & (
+        Q(user__notifications_paused_until__isnull=True)
+        | Q(user__notifications_paused_until__lte=now)
+    )
+
+    subscriptions = (
+        BrandSubscription.objects.filter(active_user_filter, brand__fl_disabled=False)
+        .select_related("user", "brand")
+        .order_by("user_id", "brand_id")
+    )
+    keyword_alerts = (
+        KeywordAlert.objects.filter(active_user_filter)
+        .filter(Q(brand__isnull=True) | Q(brand__fl_disabled=False))
+        .select_related("user", "brand")
+        .order_by("user_id", "keyword")
+    )
+
+    subscriptions_by_user: dict[int, list[BrandSubscription]] = defaultdict(list)
+    users_by_id = {}
+    for subscription in subscriptions:
+        subscriptions_by_user[subscription.user_id].append(subscription)
+        users_by_id[subscription.user_id] = subscription.user
+
+    alerts_by_user: dict[int, list[KeywordAlert]] = defaultdict(list)
+    for alert in keyword_alerts:
+        alerts_by_user[alert.user_id].append(alert)
+        users_by_id[alert.user_id] = alert.user
+
+    if not users_by_id:
+        logger.info(
+            "Detected %d new or improved offers, but no active user subscriptions "
+            "were found; no summary emails to send",
+            len(promotional_changes),
+        )
+        return 0
+
+    reports_by_user: dict[int, list[OfferReport]] = defaultdict(list)
+    for report in OfferReport.objects.filter(
+        user_id__in=users_by_id.keys()
+    ).select_related("offer"):
+        reports_by_user[report.user_id].append(report)
+
     sent_count = 0
     eligible_users = 0
-    for user_subscriptions in subscriptions_by_user.values():
-        user = user_subscriptions[0].user
-        summaries = _build_user_summary(user_subscriptions, changes)
-        if not summaries:
+    for user_id, user in sorted(users_by_id.items()):
+        user_reports = reports_by_user.get(user_id, [])
+        reported_ids, learned_signatures = build_user_feedback_profile(user_reports)
+        user_changes = [
+            change
+            for change in promotional_changes
+            if (offer := offers_by_id.get(change.offer_id)) is None
+            or not is_offer_filtered_by_feedback(
+                offer,
+                reported_ids,
+                learned_signatures,
+                flagged_offer_ids,
+            )
+        ]
+        if not user_changes:
+            continue
+
+        user_subscriptions = subscriptions_by_user.get(user_id, [])
+        user_alerts = alerts_by_user.get(user_id, [])
+        summaries = _build_user_summary(user_subscriptions, user_changes)
+        keyword_matches = _build_keyword_matches(
+            user_alerts, user_changes, offers_by_id
+        )
+        if not summaries and not keyword_matches:
             continue
 
         eligible_users += 1
         subject = "VisionAlert: noutati la ofertele urmărite"
-        message = _format_summary(summaries)
+        message = _format_summary(summaries, keyword_matches)
         try:
             sent = send_mail(
                 subject,
@@ -106,7 +208,7 @@ def send_offer_summaries(
         logger.info(
             "Detected %d new or improved offers, but no active subscribers "
             "matched their brands and categories; no summary emails to send",
-            len(changes),
+            len(promotional_changes),
         )
     elif sent_count < eligible_users:
         logger.warning(
@@ -116,6 +218,47 @@ def send_offer_summaries(
         )
 
     return sent_count
+
+
+def _build_keyword_matches(
+    alerts: list[KeywordAlert],
+    changes: list[OfferChange],
+    offers_by_id: dict[int, Offer],
+) -> list[_KeywordMatch]:
+    if not alerts:
+        return []
+
+    matches: list[_KeywordMatch] = []
+    seen: set[tuple[str, int]] = set()
+    for change in changes:
+        offer = offers_by_id.get(change.offer_id)
+        if offer is None:
+            continue
+        for alert in alerts:
+            if alert.brand_id is not None and alert.brand_id != change.brand_id:
+                continue
+            key = (alert.keyword.casefold(), offer.pk)
+            if key in seen:
+                continue
+            if keyword_matches_offer(
+                keyword=alert.keyword,
+                title=offer.title,
+                description=offer.description,
+                terms=offer.terms,
+                products=offer.products,
+                price=offer.price,
+                previous_price=offer.previous_price,
+                discount_percentage=offer.discount_percentage,
+            ):
+                seen.add(key)
+                matches.append(
+                    _KeywordMatch(
+                        keyword=alert.keyword,
+                        brand_name=change.brand_name,
+                        offer_title=offer.title,
+                    )
+                )
+    return matches
 
 
 def _build_user_summary(
@@ -156,30 +299,41 @@ def _build_user_summary(
     return sorted(summaries.values(), key=lambda summary: summary.name.casefold())
 
 
-def _format_summary(summaries: list[_BrandSummary]) -> str:
-    lines = [
-        "Am găsit oferte noi sau îmbunătățite pentru brandurile urmărite:",
-        "",
-    ]
-    for brand in summaries:
-        new_count = len(brand.new_offer_ids)
-        improved_count = len(brand.improved_offer_ids)
-        lines.append(brand.name)
-        lines.append(
-            f"  Total: {_offer_count(new_count, 'nouă', 'noi')}; "
-            f"{_offer_count(improved_count, 'îmbunătățită', 'îmbunătățite')}."
-        )
-        categories = sorted(
-            brand.categories.values(),
-            key=lambda category: category.name.casefold(),
-        )
-        for category in categories:
-            category_new = len(category.new_offer_ids)
-            category_improved = len(category.improved_offer_ids)
+def _format_summary(
+    summaries: list[_BrandSummary],
+    keyword_matches: list[_KeywordMatch] | None = None,
+) -> str:
+    lines: list[str] = []
+    if summaries:
+        lines.append("Am găsit oferte noi sau îmbunătățite pentru brandurile urmărite:")
+        lines.append("")
+        for brand in summaries:
+            new_count = len(brand.new_offer_ids)
+            improved_count = len(brand.improved_offer_ids)
+            lines.append(brand.name)
             lines.append(
-                f"  - {category.name}: "
-                f"{_offer_count(category_new, 'nouă', 'noi')}; "
-                f"{_offer_count(category_improved, 'îmbunătățită', 'îmbunătățite')}."
+                f"  Total: {_offer_count(new_count, 'nouă', 'noi')}; "
+                f"{_offer_count(improved_count, 'îmbunătățită', 'îmbunătățite')}."
+            )
+            categories = sorted(
+                brand.categories.values(),
+                key=lambda category: category.name.casefold(),
+            )
+            for category in categories:
+                category_new = len(category.new_offer_ids)
+                category_improved = len(category.improved_offer_ids)
+                lines.append(
+                    f"  - {category.name}: "
+                    f"{_offer_count(category_new, 'nouă', 'noi')}; "
+                    f"{_offer_count(category_improved, 'îmbunătățită', 'îmbunătățite')}."
+                )
+            lines.append("")
+
+    if keyword_matches:
+        lines.append("Alerte pentru cuvintele tale cheie:")
+        for match in keyword_matches:
+            lines.append(
+                f"  - [{match.keyword}] {match.brand_name}: {match.offer_title}"
             )
         lines.append("")
 
