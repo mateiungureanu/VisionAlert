@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
+from datetime import timedelta
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -10,7 +11,14 @@ from django.core.mail import get_connection, send_mail
 from django.db.models import Count, Q
 from django.utils import timezone
 
-from core_app.models import BrandSubscription, KeywordAlert, Offer, OfferReport
+from core_app.models import (
+    BrandSubscription,
+    KeywordAlert,
+    Offer,
+    OfferReport,
+    PendingNotification,
+)
+from core_app.preferences import effective_min_discount, passes_min_discount
 from core_app.scraping.context_analysis import (
     FALSE_OFFER_REPORT_THRESHOLD,
     build_user_feedback_profile,
@@ -20,6 +28,9 @@ from core_app.scraping.context_analysis import (
 )
 
 logger = logging.getLogger("core_app.scraping.pipeline")
+
+# Offers queued for a paused user are dropped after this many days (the pause maximum).
+PENDING_RETENTION_DAYS = 30
 
 
 @dataclass(frozen=True)
@@ -57,7 +68,16 @@ def send_offer_summaries(
     changes: list[OfferChange],
     email_backend: str | None = None,
 ) -> int:
-    if not changes:
+    now = timezone.now()
+    PendingNotification.objects.filter(
+        created_at__lt=now - timedelta(days=PENDING_RETENTION_DAYS)
+    ).delete()
+    pending_rows = list(
+        PendingNotification.objects.select_related("offer__brand").prefetch_related(
+            "offer__categories"
+        )
+    )
+    if not changes and not pending_rows:
         logger.info(
             "No new or improved offers detected; no summary emails to send"
         )
@@ -69,6 +89,8 @@ def send_offer_summaries(
             pk__in=[change.offer_id for change in changes]
         )
     }
+    for row in pending_rows:
+        offers_by_id.setdefault(row.offer_id, row.offer)
     flagged_offer_ids = set(
         OfferReport.objects.filter(
             reason__in=[
@@ -98,21 +120,15 @@ def send_offer_summaries(
             )
         )
     ]
-    if not promotional_changes:
+    if not promotional_changes and not pending_rows:
         logger.info(
             "No promotional new or improved offers detected; no summary emails to send"
         )
         return 0
 
     connection = get_connection(backend=email_backend)
-    now = timezone.now()
-    active_user_filter = Q(
-        user__is_active=True,
-        user__fl_deleted=False,
-    ) & (
-        Q(user__notifications_paused_until__isnull=True)
-        | Q(user__notifications_paused_until__lte=now)
-    )
+    # Paused users are kept here: their offers wait in the queue instead of being lost.
+    active_user_filter = Q(user__is_active=True, user__fl_deleted=False)
 
     subscriptions = (
         BrandSubscription.objects.filter(active_user_filter, brand__fl_disabled=False)
@@ -145,6 +161,10 @@ def send_offer_summaries(
         )
         return 0
 
+    pending_by_user: dict[int, list[PendingNotification]] = defaultdict(list)
+    for row in pending_rows:
+        pending_by_user[row.user_id].append(row)
+
     reports_by_user: dict[int, list[OfferReport]] = defaultdict(list)
     for report in OfferReport.objects.filter(
         user_id__in=users_by_id.keys()
@@ -156,27 +176,50 @@ def send_offer_summaries(
     for user_id, user in sorted(users_by_id.items()):
         user_reports = reports_by_user.get(user_id, [])
         reported_ids, learned_signatures = build_user_feedback_profile(user_reports)
-        user_changes = [
-            change
-            for change in promotional_changes
-            if (offer := offers_by_id.get(change.offer_id)) is None
-            or not is_offer_filtered_by_feedback(
+
+        def is_visible(change: OfferChange) -> bool:
+            offer = offers_by_id.get(change.offer_id)
+            return offer is None or not is_offer_filtered_by_feedback(
                 offer,
                 reported_ids,
                 learned_signatures,
                 flagged_offer_ids,
             )
-        ]
-        if not user_changes:
-            continue
 
+        current_changes = [
+            change for change in promotional_changes if is_visible(change)
+        ]
         user_subscriptions = subscriptions_by_user.get(user_id, [])
         user_alerts = alerts_by_user.get(user_id, [])
-        summaries = _build_user_summary(user_subscriptions, user_changes)
+
+        if _is_paused(user, now):
+            _queue_changes(
+                user, current_changes, offers_by_id, user_subscriptions, user_alerts
+            )
+            continue
+
+        queued_rows = pending_by_user.get(user_id, [])
+        queued_changes = [
+            change
+            for change in _changes_from_pending(queued_rows, now)
+            if change.offer_id not in flagged_offer_ids and is_visible(change)
+        ]
+        user_changes = _merge_changes(current_changes, queued_changes)
+        if not user_changes:
+            _delete_pending(queued_rows)
+            continue
+
+        summaries = _build_user_summary(
+            user_subscriptions,
+            user_changes,
+            offers_by_id=offers_by_id,
+            default_min_discount=user.min_discount_percentage,
+        )
         keyword_matches = _build_keyword_matches(
             user_alerts, user_changes, offers_by_id
         )
         if not summaries and not keyword_matches:
+            _delete_pending(queued_rows)
             continue
 
         eligible_users += 1
@@ -201,6 +244,7 @@ def send_offer_summaries(
         if sent != 1:
             logger.error("Email backend did not send summary to user %s", user.pk)
             continue
+        _delete_pending(queued_rows)
         sent_count += 1
         logger.info("Sent offer summary to user %s", user.pk)
 
@@ -218,6 +262,90 @@ def send_offer_summaries(
         )
 
     return sent_count
+
+
+def _is_paused(user, now) -> bool:
+    paused_until = user.notifications_paused_until
+    return paused_until is not None and paused_until > now
+
+
+def _queue_changes(
+    user,
+    changes: list[OfferChange],
+    offers_by_id: dict[int, Offer],
+    subscriptions: list[BrandSubscription],
+    alerts: list[KeywordAlert],
+) -> None:
+    """Keep the offers a paused user cares about until the pause is over."""
+    subscribed_brand_ids = {subscription.brand_id for subscription in subscriptions}
+    for change in changes:
+        if change.offer_id not in offers_by_id:
+            continue
+        relevant = change.brand_id in subscribed_brand_ids or any(
+            alert.brand_id is None or alert.brand_id == change.brand_id
+            for alert in alerts
+        )
+        if not relevant:
+            continue
+        pending, created = PendingNotification.objects.get_or_create(
+            user=user,
+            offer_id=change.offer_id,
+            defaults={"change_type": change.change_type},
+        )
+        if (
+            not created
+            and change.change_type == "new"
+            and pending.change_type != "new"
+        ):
+            pending.change_type = "new"
+            pending.save(update_fields=["change_type"])
+
+
+def _changes_from_pending(rows: list[PendingNotification], now) -> list[OfferChange]:
+    changes = []
+    for row in rows:
+        offer = row.offer
+        if offer.brand.fl_disabled:
+            continue
+        if offer.valid_until is not None and offer.valid_until < now:
+            continue
+        changes.append(
+            OfferChange(
+                brand_id=offer.brand_id,
+                brand_name=offer.brand.name,
+                offer_id=offer.pk,
+                change_type=row.change_type,
+                categories=tuple(
+                    sorted(
+                        ((category.pk, category.name) for category in offer.categories.all()),
+                        key=lambda item: item[1],
+                    )
+                ),
+            )
+        )
+    return changes
+
+
+def _merge_changes(
+    current: list[OfferChange], queued: list[OfferChange]
+) -> list[OfferChange]:
+    """One entry per offer; an offer that was new at some point stays "new"."""
+    merged = {change.offer_id: change for change in queued}
+    for change in current:
+        existing = merged.get(change.offer_id)
+        if (
+            existing is not None
+            and existing.change_type == "new"
+            and change.change_type == "improved"
+        ):
+            continue
+        merged[change.offer_id] = change
+    return list(merged.values())
+
+
+def _delete_pending(rows: list[PendingNotification]) -> None:
+    if rows:
+        PendingNotification.objects.filter(pk__in=[row.pk for row in rows]).delete()
 
 
 def _build_keyword_matches(
@@ -264,6 +392,8 @@ def _build_keyword_matches(
 def _build_user_summary(
     subscriptions: list[BrandSubscription],
     changes: list[OfferChange],
+    offers_by_id: dict[int, Offer] | None = None,
+    default_min_discount: int | None = None,
 ) -> list[_BrandSummary]:
     subscriptions_by_brand = {item.brand_id: item for item in subscriptions}
     summaries: dict[int, _BrandSummary] = {}
@@ -272,6 +402,14 @@ def _build_user_summary(
         subscription = subscriptions_by_brand.get(change.brand_id)
         if subscription is None:
             continue
+
+        offer = offers_by_id.get(change.offer_id) if offers_by_id else None
+        if offer is not None:
+            threshold = effective_min_discount(
+                subscription.min_discount_percentage, default_min_discount
+            )
+            if not passes_min_discount(offer.discount_percentage, threshold):
+                continue
 
         report_categories = (
             list(change.categories)

@@ -277,6 +277,30 @@ class KeywordAlert(models.Model):
         return f"{self.user} - {self.keyword}"
 
 
+class PendingNotification(models.Model):
+    """Offers detected while a user could not be emailed (notifications paused).
+
+    They are sent in one summary once the pause is over.
+    """
+
+    class ChangeType(models.TextChoices):
+        NEW = "new", "New"
+        IMPROVED = "improved", "Improved"
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='pending_notifications')
+    offer = models.ForeignKey(Offer, on_delete=models.CASCADE, related_name='pending_notifications')
+    change_type = models.CharField(max_length=10, choices=ChangeType.choices)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['user', 'offer'], name='unique_user_pending_offer'),
+        ]
+
+    def __str__(self):
+        return f"{self.user} - {self.offer} ({self.change_type})"
+
+
 class OfferReport(models.Model):
     class Reason(models.TextChoices):
         IRRELEVANT = "irrelevant", "Irelevantă pentru mine"

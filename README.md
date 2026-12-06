@@ -119,8 +119,22 @@ price or a higher discount percentage counts as an improvement. The summary
 groups counts by brand and category (including uncategorized offers); a new
 offer is included even when it has no comparable price data. No email is sent
 when a run finds no new or improved offers for that user. For now, a brand
-subscription receives alerts regardless of its selected categories; personal
-offer filters are not applied.
+subscription receives alerts regardless of its selected categories.
+
+The minimum discount threshold (see "Minimum discount threshold") is applied to
+the counts in the email: an offer below the user's threshold for that brand (the
+brand's own value, otherwise the general one) is not counted, and no email is sent
+when nothing is left. Offers without a discount percentage are always counted and
+keyword alerts are not filtered.
+
+While a user's notifications are paused, offers that match their brands or
+keywords are kept in the `PendingNotification` table instead of being lost. When
+the pause ends (it expires or the user resumes), the next scraping run sends them,
+together with any new offers, in a single summary. Offers that expired in the
+meantime, or belong to brands the user no longer follows, are left out, and the
+threshold is applied when the email is built. Queued offers older than 30 days
+(the longest possible pause) are discarded, and the queue is kept if sending fails
+so the next run can retry.
 
 Email delivery uses Django's console backend by default, so messages appear in
 the terminal during development. The `scrape_offers` command explicitly uses

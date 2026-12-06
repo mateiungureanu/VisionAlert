@@ -22,6 +22,13 @@ const SNOOZE_OPTIONS = [
   { minutes: 720, label: '12 ore' },
   { minutes: 1440, label: '24 de ore' },
 ];
+const LONG_SNOOZE_OPTIONS = [
+  { minutes: 2880, label: '2 zile' },
+  { minutes: 10080, label: '7 zile' },
+  { minutes: 20160, label: '14 zile' },
+  { minutes: 30240, label: '21 de zile' },
+  { minutes: 43200, label: '30 de zile' },
+];
 
 function formatSnoozeUntil(value) {
   return new Intl.DateTimeFormat('ro-RO', {
@@ -260,6 +267,22 @@ export default function BrandSubscriptions() {
               Pauză {option.label}
             </button>
           ))}
+          <select
+            className="snooze-select"
+            aria-label="Pauză mai lungă"
+            value=""
+            disabled={snoozeBusy}
+            onChange={(event) => {
+              if (event.target.value) handleSnooze(Number(event.target.value));
+            }}
+          >
+            <option value="">Pauză mai lungă...</option>
+            {LONG_SNOOZE_OPTIONS.map((option) => (
+              <option key={option.minutes} value={option.minutes}>
+                {option.label}
+              </option>
+            ))}
+          </select>
         </div>
       </section>
 
