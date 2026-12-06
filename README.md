@@ -55,6 +55,25 @@ When the source explicitly provides them, offer cards also show the discount
 percentage, previous price, and current price. Prices are stored as RON amounts;
 offers without extractable price details keep those fields empty.
 
+### Minimum discount threshold
+
+Under "Setări" (`/settings`, in the user menu) a user can hide offers with a small
+discount. The threshold is a whole percentage from 0 to 100 and can be set for all
+brands and overridden per brand ("Fără prag" shows every offer of that brand even
+when a general threshold exists). An offer is shown when its discount is at least
+the threshold; offers without a discount percentage are always shown. The
+threshold applies to the home feed, the followed-brands counts and the brand pages
+(all built from `matched_offers`). Saved favorite offers and keyword alerts are not
+filtered, and emails are not affected. The home page shows a notice while a
+threshold is active.
+
+- `PATCH /api/auth/me/offer-settings/` with `{"min_discount_percentage": 20}`
+  sets the general threshold (`null` or `0` removes it). The value is returned by
+  `GET /api/auth/me/`.
+- `PATCH /api/subscriptions/<brand_id>/discount/` sets the threshold of one
+  subscribed brand (`null` falls back to the general one, `0` means no threshold).
+  The value is part of each item in `GET /api/subscriptions/`.
+
 ### Favorite offers
 
 Users can save individual offers with the heart on an offer card (or in its

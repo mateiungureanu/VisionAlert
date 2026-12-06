@@ -17,7 +17,8 @@ from .scraping.context_analysis import (
     is_promotional_context,
     keyword_matches_offer,
 )
-from .serializers import BrandSubscriptionFavoriteSerializer, KeywordAlertSerializer, LoginSerializer, NotificationSnoozeSerializer, OfferReportSerializer, RegisterSerializer, UserSerializer, BrandSerializer, CategoryOptionSerializer, BrandSubscriptionSerializer, BrandSubscriptionWriteSerializer, OfferSerializer
+from .preferences import effective_min_discount
+from .serializers import BrandSubscriptionFavoriteSerializer, KeywordAlertSerializer, MinDiscountSerializer, LoginSerializer, NotificationSnoozeSerializer, OfferReportSerializer, RegisterSerializer, UserSerializer, BrandSerializer, CategoryOptionSerializer, BrandSubscriptionSerializer, BrandSubscriptionWriteSerializer, OfferSerializer
 from .models import Brand, BrandSubscription, FavoriteOffer, KeywordAlert, Offer, OfferReport
 
 
@@ -70,6 +71,18 @@ class NotificationSnoozeView(APIView):
         user = request.user
         user.notifications_paused_until = None
         user.save(update_fields=['notifications_paused_until'])
+        return Response(UserSerializer(user).data)
+
+
+class OfferSettingsView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def patch(self, request):
+        serializer = MinDiscountSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = request.user
+        user.min_discount_percentage = serializer.validated_data['min_discount_percentage'] or None
+        user.save(update_fields=['min_discount_percentage'])
         return Response(UserSerializer(user).data)
 
 
@@ -160,6 +173,22 @@ class BrandSubscriptionFavoriteView(APIView):
         serializer.is_valid(raise_exception=True)
         subscription.is_favorite = serializer.validated_data['is_favorite']
         subscription.save(update_fields=['is_favorite'])
+        return Response(BrandSubscriptionSerializer(subscription).data)
+
+
+class BrandSubscriptionDiscountView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def patch(self, request, brand_id):
+        subscription = get_object_or_404(
+            BrandSubscription.objects.select_related('brand').prefetch_related('categories'),
+            user=request.user,
+            brand_id=brand_id,
+        )
+        serializer = MinDiscountSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        subscription.min_discount_percentage = serializer.validated_data['min_discount_percentage']
+        subscription.save(update_fields=['min_discount_percentage'])
         return Response(BrandSubscriptionSerializer(subscription).data)
 
 
@@ -359,6 +388,14 @@ def matched_offers(user, favorites_only=False):
             if not category.fl_disabled
         ]
         subscription_filter = Q(brand_id=subscription.brand_id)
+        min_discount = effective_min_discount(
+            subscription.min_discount_percentage, user.min_discount_percentage
+        )
+        if min_discount:
+            subscription_filter &= (
+                Q(discount_percentage__isnull=True)
+                | Q(discount_percentage__gte=min_discount)
+            )
         if category_ids:
             subscription_filter &= (
                 Q(categories__id__in=category_ids)

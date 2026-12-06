@@ -25,6 +25,10 @@ export const snoozeNotifications = (durationMinutes, token) =>
   });
 export const resumeNotifications = (token) =>
   request('/auth/me/notifications/', { method: 'DELETE', token });
+export const setMinDiscount = (value, token) =>
+  request('/auth/me/offer-settings/', { method: 'PATCH', body: { min_discount_percentage: value }, token });
+export const setBrandMinDiscount = (brandId, value, token) =>
+  request(`/subscriptions/${brandId}/discount/`, { method: 'PATCH', body: { min_discount_percentage: value }, token });
 export const deleteAccount = (token) => request('/auth/me/delete/', { method: 'DELETE', token });
 export const getBrands = (token) => request('/brands/', { token });
 export const getBrandSubscriptions = (token) => request('/subscriptions/', { token });

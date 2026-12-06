@@ -24,6 +24,12 @@ class User(AbstractUser):
         validators=[RegexValidator(r'^\+?[0-9]{9,15}$', 'Număr de telefon invalid.')],
     )
     notifications_paused_until = models.DateTimeField(blank=True, null=True)
+    # Default minimum discount (%) for the offers the user sees; empty means no threshold.
+    min_discount_percentage = models.PositiveSmallIntegerField(
+        blank=True,
+        null=True,
+        validators=[MaxValueValidator(100)],
+    )
 
 
 
@@ -76,6 +82,12 @@ class BrandSubscription(models.Model):
     brand = models.ForeignKey(Brand, on_delete=models.CASCADE, related_name='subscriptions')
     categories = models.ManyToManyField(Category, blank=True, related_name='subscriptions')
     is_favorite = models.BooleanField(default=False)
+    # Overrides the user's default threshold for this brand; empty means use the default.
+    min_discount_percentage = models.PositiveSmallIntegerField(
+        blank=True,
+        null=True,
+        validators=[MaxValueValidator(100)],
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

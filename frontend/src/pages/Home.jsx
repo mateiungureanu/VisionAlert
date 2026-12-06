@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import OfferCard from '../components/OfferCard';
 import FilterDropdown from '../components/FilterDropdown';
+import DiscountFilterNotice from '../components/DiscountFilterNotice';
 import { useAuth } from '../AuthContext';
 import { discountLabel, discountOrder } from '../discounts';
 import {
@@ -211,6 +212,13 @@ export default function Home() {
           <p>Ofertele active de la brandurile pe care le urmărești, într-un singur loc.</p>
         </div>
       </header>
+
+      {!loading && !error && (
+        <DiscountFilterNotice
+          userThreshold={user?.min_discount_percentage}
+          subscriptions={subscriptions}
+        />
+      )}
 
       {error && <p className="error offers-error" role="alert">{error}</p>}
       {loading ? (
