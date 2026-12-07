@@ -423,3 +423,24 @@ input[type='checkbox'] { accent-color: var(--ui-primary); }
 .offer-reported-box { display: flex; flex-direction: column; align-items: center; gap: .75rem; text-align: center; color: var(--ui-muted); }
 .offer-reported-box strong { color: var(--ui-text); font-size: 1.05rem; }
 .offer-reported-box p { margin: 0; font-size: .9rem; }
+
+/* Setări & notificare prag reducere */
+.filter-notice { margin: 0 0 1.5rem; padding: .7rem 1rem; border: 1px solid var(--ui-border); border-radius: 12px; background: var(--ui-selected-bg); color: var(--ui-text-soft); font-size: .92rem; }
+.filter-notice a { color: var(--ui-primary-text); font-weight: 600; }
+.settings-subtitle { margin: 1.75rem 0 .4rem; font-size: 1rem; }
+.settings-help { margin: 0 0 1rem; color: var(--ui-muted); font-size: .92rem; line-height: 1.5; }
+.choice-chips button.choice-chip { font: inherit; font-size: .9rem; }
+.choice-chips button.choice-chip:disabled { opacity: .6; cursor: not-allowed; }
+.settings-custom { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-top: 1rem; }
+.settings-custom label { color: var(--ui-text-soft); font-size: .9rem; }
+.settings-custom input { width: 7rem; padding: .55rem .7rem; border: 1px solid var(--ui-border-strong); border-radius: 10px; background: var(--ui-surface); color: inherit; font: inherit; }
+.settings-brands { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--ui-border); }
+.settings-brands li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .8rem 0; border-bottom: 1px solid var(--ui-border); }
+.settings-brands select { min-width: 12rem; padding: .5rem .7rem; border: 1px solid var(--ui-border-strong); border-radius: 10px; background: var(--ui-surface); color: inherit; font: inherit; }
+.settings-status { min-height: 1.5rem; margin-top: 1rem; }
+.settings-message { margin: 0; color: var(--ui-success, var(--ui-primary-text)); font-size: .92rem; }
+@media (max-width: 600px) { .settings-brands li { flex-direction: column; align-items: stretch; } }
+
+.snooze-select { padding: .5rem .9rem; border: 1px solid var(--ui-border-strong); border-radius: 999px; background: var(--ui-surface); color: var(--ui-text-soft); font: inherit; font-size: .9rem; cursor: pointer; }
+.snooze-select:hover:not(:disabled) { border-color: var(--ui-hover-border); }
+.snooze-select:disabled { opacity: .6; cursor: not-allowed; }

@@ -55,6 +55,7 @@ class UserSerializer(serializers.ModelSerializer):
             'phone',
             'date_joined',
             'notifications_paused_until',
+            'min_discount_percentage',
         ]
 
 
@@ -130,11 +131,16 @@ class BrandSubscriptionSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = BrandSubscription
-        fields = ['id', 'brand', 'categories', 'is_favorite', 'created_at']
+        fields = ['id', 'brand', 'categories', 'is_favorite', 'min_discount_percentage', 'created_at']
 
 
 class BrandSubscriptionFavoriteSerializer(serializers.Serializer):
     is_favorite = serializers.BooleanField()
+
+
+class MinDiscountSerializer(serializers.Serializer):
+    # null removes the threshold (for a brand: falls back to the user's default).
+    min_discount_percentage = serializers.IntegerField(min_value=0, max_value=100, allow_null=True)
 
 
 class BrandSubscriptionWriteSerializer(serializers.Serializer):

@@ -8,6 +8,7 @@ import FollowedBrands from './pages/FollowedBrands';
 import BrandOffers from './pages/BrandOffers';
 import FavoriteOffers from './pages/FavoriteOffers';
 import Profile from './pages/Profile';
+import Settings from './pages/Settings';
 import BrandSubscriptions from './pages/BrandSubscriptions';
 
 export default function App() {
@@ -23,6 +24,7 @@ export default function App() {
         <Route path="/favorite-offers" element={<FavoriteOffers />} />
         <Route path="/subscriptions" element={<BrandSubscriptions />} />
         <Route path="/profile" element={<Profile />} />
+        <Route path="/settings" element={<Settings />} />
       </Route>
       <Route path="*" element={<Navigate to="/" />} />
     </Routes>
